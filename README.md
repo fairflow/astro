@@ -54,3 +54,7 @@ python3 -m venv .venv && .venv/bin/pip install pyswisseph numpy pillow
 `dist/` is plain static files: copy to any web host (subdirectory fine — set
 Vite `base` if not at the root). HTTPS required for the service worker.
 Details and options: the implementation report in `docs/reports/`.
+
+## Licence
+
+Licensed under the GNU General Public License, version 3 or (at your option) any later version (SPDX: `GPL-3.0-or-later`); see `LICENSE`.
