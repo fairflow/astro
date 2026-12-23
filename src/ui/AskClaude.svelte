@@ -2,6 +2,7 @@
   import { AI_ENABLED, AI_PRESETS, isPreset, type AiPresetId } from '../ai/config';
   import { account } from '../api/account.svelte';
   import { aiPrefs, setOpen, setPreset } from '../ai/prefs.svelte';
+  import { aiDraft, replaceDraft, setDraft, undoDraft } from '../ai/draft.svelte';
   import { deleteReading, readings, readingToShow, startReading, stopReading } from '../ai/readings.svelte';
   import type { ReadingTab } from '../ai/readingstore';
   import { renderMarkdown } from '../ai/markdown';
@@ -35,9 +36,13 @@
   } = $props();
 
   let anon = $state(true);
-  let question = $state(defaultRequest);
   let localErr = $state('');
-  let copied = $state(false);
+  /** Which copy button last succeeded, for its brief "Copied ✓". */
+  let copied = $state<'' | 'reading' | 'question'>('');
+  let box = $state<HTMLTextAreaElement | null>(null);
+  const cannedTexts = $derived(starters.map(s => s.text));
+  /** What a blank box asks for (the first suggestion). */
+  const defaultLabel = $derived(starters.find(s => s.text === defaultRequest)?.label);
   /** A saved reading chosen from the list (null: show live/latest). */
   let pickedId = $state<number | null>(null);
   /** Delete needs a second click within a few seconds. */
@@ -99,17 +104,25 @@
     if (busy) return;
     const snapshot = buildSnapshot(sendAnon);
     if (!snapshot) { localErr = 'Nothing to send yet.'; return; }
-    localErr = ''; copied = false; pickedId = null;
+    localErr = ''; copied = ''; pickedId = null;
     startReading({
       key: readingKey, group: readingGroup, tab, title: readingTitle, system, snapshot,
-      question: question.trim() || defaultRequest, preset: aiPrefs.preset, anonymised: sendAnon,
+      question: aiDraft.text.trim() || defaultRequest, preset: aiPrefs.preset, anonymised: sendAnon,
     });
   }
 
-  async function copyReading() {
-    if (!shown?.text || !await copyToClipboard(shown.text)) return;
-    copied = true;
-    setTimeout(() => copied = false, 2200);
+  async function copy(what: 'reading' | 'question') {
+    const text = what === 'reading' ? shown?.text : shown?.question;
+    if (!text || !await copyToClipboard(text)) return;
+    copied = what;
+    setTimeout(() => { if (copied === what) copied = ''; }, 2200);
+  }
+
+  /** Put a saved question back in the box, to edit or ask again. */
+  function reuse(q: string) {
+    replaceDraft(q, cannedTexts);
+    box?.focus();
+    box?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
   function del(id: number) {
@@ -145,11 +158,25 @@
 
   <div class="starters">
     {#each starters as s (s.label)}
-      <button type="button" class="chip" onclick={() => question = s.text}>{s.label}</button>
+      <button type="button" class="chip" onclick={() => replaceDraft(s.text, cannedTexts)}>{s.label}</button>
     {/each}
   </div>
 
-  <textarea bind:value={question} rows="3" placeholder="Ask a question…"></textarea>
+  <!-- one draft for every tab, kept in this browser (src/ai/draft.svelte.ts) -->
+  <div class="qbox">
+    <textarea bind:this={box} value={aiDraft.text} rows="3"
+      oninput={e => setDraft((e.currentTarget as HTMLTextAreaElement).value)}
+      placeholder={`Type your own question, or choose one above.${defaultLabel ? ` Left blank, Claude gives the ${defaultLabel.toLowerCase()}.` : ''}`}></textarea>
+    {#if aiDraft.text}
+      <button type="button" class="boxbtn" title="Empty the box (Undo brings it back)"
+        onclick={() => { replaceDraft('', cannedTexts); box?.focus(); }}>Clear</button>
+    {:else if aiDraft.undo}
+      <button type="button" class="boxbtn" onclick={undoDraft}>Undo</button>
+    {/if}
+  </div>
+  {#if aiDraft.text && aiDraft.undo}
+    <div class="undo">Your earlier text was replaced. <button type="button" class="link" onclick={undoDraft}>Undo</button></div>
+  {/if}
 
   <div class="askrow">
     {#if busy}
@@ -169,18 +196,27 @@
         <option value={p.id} title={p.hint}>{p.label}</option>
       {/each}
     </select>
-    {#if shown?.text && !shown.busy}
-      <button type="button" class="chip" onclick={copyReading}>{copied ? 'Copied ✓' : 'Copy reading'}</button>
-    {/if}
   </div>
 
   {#if localErr}<div class="aierr">{localErr}</div>{/if}
   {#if shown?.err}<div class="aierr">{shown.err}</div>{/if}
 
   {#if shown && (shown.text || shown.busy)}
-    <div class="meta">
-      {shown.busy ? 'Reading now' : `Saved ${fmtWhen(shown.createdAt)}`}{shown.interrupted ? ' (interrupted: the page closed before it finished)' : shown.stopped ? ' (stopped early)' : ''}
-      · {presetLabel(shown.preset)} · “{excerpt(shown.question)}”
+    <div class="head">
+      <span class="meta">You asked</span>
+      <button type="button" class="chip" onclick={() => copy('question')}>{copied === 'question' ? 'Copied ✓' : 'Copy question'}</button>
+      {#if shown.question !== aiDraft.text}
+        <button type="button" class="chip" title="Put this question back in the box, to change it or ask it again"
+          onclick={() => reuse(shown!.question)}>Reuse question</button>
+      {/if}
+    </div>
+    <div class="asked">{shown.question}</div>
+    <div class="head">
+      <span class="meta">{shown.busy ? 'Reading now' : `Saved ${fmtWhen(shown.createdAt)}`}{shown.interrupted ? ' (interrupted: the page closed before it finished)' : shown.stopped ? ' (stopped early)' : ''}
+        · {presetLabel(shown.preset)}</span>
+      {#if shown.text && !shown.busy}
+        <button type="button" class="chip" onclick={() => copy('reading')}>{copied === 'reading' ? 'Copied ✓' : 'Copy reading'}</button>
+      {/if}
     </div>
     <!-- renderMarkdown escapes everything and emits only a fixed tag set (see src/ai/markdown.ts) -->
     <div class="aiout">{@html renderMarkdown(shown.text)}{#if shown.busy}<span class="caret">▍</span>{/if}</div>
@@ -239,10 +275,22 @@
     border-radius: 14px; padding: 4px 11px; font-size: 12px; cursor: pointer;
   }
   .chip:hover { border-color: var(--ac); }
+  .qbox { position: relative; }
   textarea {
     width: 100%; box-sizing: border-box; background: var(--bg2); color: var(--ink);
-    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
-    font: inherit; font-size: 13px; resize: vertical;
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 62px 8px 10px;
+    font: inherit; font-size: 13px; resize: vertical; display: block;
+  }
+  .boxbtn {
+    position: absolute; top: 6px; right: 6px; background: var(--panel); color: var(--dim);
+    border: 1px solid var(--line); border-radius: 10px; padding: 1px 8px;
+    font-size: 11.5px; cursor: pointer;
+  }
+  .boxbtn:hover { color: var(--ink); border-color: var(--ac); }
+  .undo { font-size: 12px; color: var(--dim); margin-top: 4px; }
+  .link {
+    background: none; border: none; padding: 0; color: var(--ac); font: inherit;
+    text-decoration: underline; cursor: pointer;
   }
   .askrow { display: flex; align-items: center; gap: 8px 10px; margin-top: 8px; flex-wrap: wrap; }
   .ask {
@@ -259,7 +307,14 @@
     margin-top: 10px; font-size: 12.5px; color: var(--square, #d66);
     border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
   }
-  .meta { margin-top: 10px; font-size: 11.5px; color: var(--dim); line-height: 1.4; }
+  .head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-top: 10px; }
+  .head .meta { flex: 1; min-width: 0; }
+  .meta { font-size: 11.5px; color: var(--dim); line-height: 1.4; }
+  .asked {
+    margin-top: 4px; border-left: 3px solid var(--ac); padding: 4px 10px;
+    font-size: 13px; line-height: 1.5; white-space: pre-wrap; word-wrap: break-word;
+    max-height: 9em; overflow-y: auto;
+  }
   .aiout {
     margin-top: 4px; background: var(--bg2); border: 1px solid var(--line);
     border-radius: 8px; padding: 14px 18px; font-size: 14px; line-height: 1.6;

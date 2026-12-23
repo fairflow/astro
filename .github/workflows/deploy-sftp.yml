@@ -103,8 +103,9 @@ jobs:
         if: steps.creds.outputs.ok == 'true'
         run: |
           want=$(ls dist/assets/ | grep -E '^index-.*\.js$')
-          for i in 1 2 3 4 5 6; do
-            live=$(curl -fsS "$SITE" | grep -o 'index-[A-Za-z0-9_-]*\.js' | head -1 || true)
+          # up to 3 minutes: the host can take a while to serve the new index
+          for i in $(seq 1 18); do
+            live=$(curl -fsS -H 'Cache-Control: no-cache' "$SITE?deploy=$GITHUB_RUN_ID-$i" | grep -o 'index-[A-Za-z0-9_-]*\.js' | head -1 || true)
             if [ "$live" = "$want" ]; then echo "Live at $SITE: $live"; exit 0; fi
             echo "live: '$live', want: '$want'; retrying"; sleep 10
           done
